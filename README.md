@@ -205,6 +205,8 @@ end
 
 **Important:** Place the short link catch-all routes (`/:key`) last in your router to avoid intercepting other routes.
 
+`GoodAnalytics.Core.Tracking.Plug` sets `referrer-policy: no-referrer-when-downgrade` by default. Pass `referrer_policy: false` to opt out (for example, when your app manages its own `referrer-policy` header) or pass a custom policy string.
+
 ### 6. Mount the REST API (Optional)
 
 GoodAnalytics includes a server-side REST API for event tracking, link management, and visitor queries. To enable it, configure an authentication callback and mount the API router.
