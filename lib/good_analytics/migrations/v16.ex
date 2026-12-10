@@ -14,10 +14,12 @@ defmodule GoodAnalytics.Migrations.V16 do
   `'identified'` when person identity is recovered, and clears
   `person_external_id` on merged rows in valid families.
 
-  Cycles, dangling targets, and cross-workspace links are left untouched. The
-  migration acquires an `ACCESS EXCLUSIVE` lock on `ga_visitors` for its
-  transaction and is idempotent. Rolling down restores the V15 unique index
-  while keeping recovered survivor identity fields.
+  Cycles, dangling targets, cross-workspace links, and GDPR-forgotten survivors
+  (`Visitors.forget/1`, identified by epoch `first_seen_at` and `last_seen_at`)
+  are left untouched. The migration acquires an `ACCESS EXCLUSIVE` lock on
+  `ga_visitors` for its transaction and is idempotent. Rolling down clears
+  colliding `person_external_id` values on merged rows before restoring the V15
+  unique index while keeping recovered survivor identity fields.
   """
 
   use EctoEvolver.Version,

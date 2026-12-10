@@ -452,8 +452,8 @@ V16 narrows `idx_ga_visitors_person_external_id` to active visitors
 missing person fields from recorded same-workspace merge chains onto each
 survivor, and clears `person_external_id` on merged rows in valid families.
 It is idempotent, acquires an `ACCESS EXCLUSIVE` lock on `ga_visitors` for its
-transaction, and leaves cycles, dangling links, and cross-workspace links
-untouched. Add a host migration wrapper:
+transaction, and leaves cycles, dangling links, cross-workspace links, and
+GDPR-forgotten survivors untouched. Add a host migration wrapper:
 
 ```elixir
 def up, do: GoodAnalytics.Migration.up(version: 16)

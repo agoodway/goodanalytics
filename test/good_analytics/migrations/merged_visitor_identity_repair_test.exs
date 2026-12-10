@@ -213,6 +213,56 @@ defmodule GoodAnalytics.Migrations.MergedVisitorIdentityRepairTest do
              |> TestRepo.update(prefix: prefix)
 
     assert claimed.person_external_id == dangling_ext
+
+    # Rolling down clears colliding person_external_id on the merged row so the
+    # V15 index rebuilds cleanly while active rows and non-colliding merged rows keep theirs.
+    run_v16_down(prefix)
+    down_indexdef = index_def(prefix, "idx_ga_visitors_person_external_id")
+    assert down_indexdef =~ "person_external_id IS NOT NULL"
+    refute down_indexdef =~ "merged"
+    assert get_visitor!(prefix, survivor.id).person_external_id == dangling_ext
+    assert get_visitor!(prefix, dangling.id).person_external_id == nil
+    assert get_visitor!(prefix, cycle1.id).person_external_id == "cycle-ext"
+  end
+
+  test "does not restore PII onto GDPR-forgotten survivors" do
+    prefix = create_v15_visitors_schema()
+    workspace_id = Uniq.UUID.uuid7()
+    epoch = ~U[1970-01-01 00:00:00Z]
+
+    forgotten =
+      visitor(
+        workspace_id,
+        %{
+          status: "anonymous",
+          first_seen_at: epoch,
+          last_seen_at: epoch
+        },
+        prefix
+      )
+
+    merged_child =
+      visitor(
+        workspace_id,
+        %{
+          status: "merged",
+          merged_into_id: forgotten.id,
+          person_external_id: "erased-user",
+          person_email: "erased@example.test",
+          person_phone: "+15550111",
+          person_name: "Erased Person",
+          person_metadata: %{"secret" => true},
+          identified_at: DateTime.utc_now()
+        },
+        prefix
+      )
+
+    [_, _, _, survivor_res, merged_res] = run_v16_up(prefix)
+    assert survivor_res.num_rows == 0
+    assert merged_res.num_rows == 0
+
+    assert get_visitor!(prefix, forgotten.id) == forgotten
+    assert get_visitor!(prefix, merged_child.id) == merged_child
   end
 
   test "skips conflicting active external_id on re-run and handles legacy null person_metadata" do

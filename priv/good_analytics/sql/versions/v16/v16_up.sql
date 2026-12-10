@@ -22,6 +22,10 @@ WITH RECURSIVE families(survivor_id, workspace_id, member_id) AS (
   SELECT survivor.id, survivor.workspace_id, survivor.id
   FROM $SCHEMA$.ga_visitors survivor
   WHERE survivor.status <> 'merged'
+    AND (
+      survivor.first_seen_at IS DISTINCT FROM TIMESTAMPTZ '1970-01-01 00:00:00+00'
+      OR survivor.last_seen_at IS DISTINCT FROM TIMESTAMPTZ '1970-01-01 00:00:00+00'
+    )
     AND EXISTS (
       SELECT 1 FROM $SCHEMA$.ga_visitors child
       WHERE child.merged_into_id = survivor.id
@@ -188,6 +192,10 @@ WITH RECURSIVE families(survivor_id, workspace_id, member_id) AS (
   SELECT survivor.id, survivor.workspace_id, survivor.id
   FROM $SCHEMA$.ga_visitors survivor
   WHERE survivor.status <> 'merged'
+    AND (
+      survivor.first_seen_at IS DISTINCT FROM TIMESTAMPTZ '1970-01-01 00:00:00+00'
+      OR survivor.last_seen_at IS DISTINCT FROM TIMESTAMPTZ '1970-01-01 00:00:00+00'
+    )
     AND EXISTS (
       SELECT 1 FROM $SCHEMA$.ga_visitors child
       WHERE child.merged_into_id = survivor.id
