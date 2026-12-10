@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+BEAM_ROOT="/opt/beam"
+STEP_START=0
+
+step() {
+  STEP_START=$SECONDS
+  echo "==> $1"
+}
+
+step_done() {
+  echo "    done ($((SECONDS - STEP_START))s)"
+}
+
+tool_version() {
+  awk -v tool="$1" '$1 == tool { print $2; exit }' "$REPO_ROOT/.tool-versions"
+}
+
+ensure_apt_packages() {
+  local packages=(
+    build-essential
+    ca-certificates
+    curl
+    postgresql
+    postgresql-client
+    unzip
+  )
+  local missing=()
+  local pkg
+
+  for pkg in "${packages[@]}"; do
+    if ! dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
+      missing+=("$pkg")
+    fi
+  done
+
+  if [ "${#missing[@]}" -eq 0 ]; then
+    echo "    system packages already installed"
+    return 0
+  fi
+
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
+}
+
+install_erlang() {
+  local version="$1"
+  local install_dir="${BEAM_ROOT}/otp-${version}"
+  local arch
+
+  case "$(uname -m)" in
+    x86_64|amd64) arch="amd64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *)
+      echo "Unsupported architecture for prebuilt OTP: $(uname -m)" >&2
+      return 1
+      ;;
+  esac
+
+  sudo mkdir -p "$BEAM_ROOT"
+  sudo chown "$(id -u):$(id -g)" "$BEAM_ROOT"
+
+  if [ ! -x "${install_dir}/bin/erl" ]; then
+    local tmp_dir
+    tmp_dir="$(mktemp -d "${BEAM_ROOT}/.otp-${version}.XXXXXX")"
+    trap 'rm -rf "${tmp_dir:-}"' RETURN
+
+    curl -fsSL --compressed \
+      "https://builds.hex.pm/builds/otp/${arch}/ubuntu-24.04/OTP-${version}.tar.gz" \
+      | tar -xz --strip-components=1 -C "$tmp_dir"
+
+    rm -rf "$install_dir"
+    mv "$tmp_dir" "$install_dir"
+    trap - RETURN
+
+    (cd "$install_dir" && ./Install -minimal "$install_dir" >/dev/null)
+  else
+    echo "    Erlang/OTP ${version} already installed"
+  fi
+
+  ln -sfn "$install_dir" "${BEAM_ROOT}/otp"
+}
+
+install_elixir() {
+  local version="$1"
+  local install_dir="${BEAM_ROOT}/elixir-${version}"
+
+  if [ ! -x "${install_dir}/bin/mix" ]; then
+    local tmp_dir tmp_zip
+    tmp_dir="$(mktemp -d "${BEAM_ROOT}/.elixir-${version}.XXXXXX")"
+    tmp_zip="${tmp_dir}.zip"
+    trap 'rm -rf "${tmp_dir:-}" "${tmp_zip:-}"' RETURN
+
+    curl -fsSL --compressed \
+      -o "$tmp_zip" \
+      "https://builds.hex.pm/builds/elixir/v${version}.zip"
+    unzip -q "$tmp_zip" -d "$tmp_dir"
+    rm -f "$tmp_zip"
+
+    rm -rf "$install_dir"
+    mv "$tmp_dir" "$install_dir"
+    trap - RETURN
+  else
+    echo "    Elixir ${version} already installed"
+  fi
+
+  ln -sfn "$install_dir" "${BEAM_ROOT}/elixir"
+}
+
+link_beam_bins() {
+  local bin base
+  for bin in "${BEAM_ROOT}/otp/bin/"* "${BEAM_ROOT}/elixir/bin/"*; do
+    [ -f "$bin" ] && [ -x "$bin" ] || continue
+    base="$(basename "$bin")"
+    case "$base" in
+      *.bat|*.ps1) continue ;;
+    esac
+    sudo ln -sfn "$bin" "/usr/local/bin/${base}"
+  done
+
+  local path_line='export PATH="/opt/beam/elixir/bin:/opt/beam/otp/bin:$PATH"'
+  local profile_file
+  for profile_file in "$HOME/.profile" "$HOME/.bash_profile"; do
+    if ! grep -Fqx "$path_line" "$profile_file" 2>/dev/null; then
+      printf '\n%s\n' "$path_line" >> "$profile_file"
+    fi
+  done
+  export PATH="/opt/beam/elixir/bin:/opt/beam/otp/bin:$PATH"
+}
+
+configure_postgres() {
+  local pg_ver pg_cluster conf_dir conf_file
+  read -r pg_ver pg_cluster _ < <(pg_lsclusters -h | head -n 1)
+
+  if [ -z "${pg_ver:-}" ] || [ -z "${pg_cluster:-}" ]; then
+    echo "No PostgreSQL cluster found" >&2
+    return 1
+  fi
+
+  conf_dir="/etc/postgresql/${pg_ver}/${pg_cluster}/conf.d"
+  conf_file="${conf_dir}/99-orb.conf"
+  sudo mkdir -p "$conf_dir"
+
+  local desired_conf
+  desired_conf=$(cat <<'EOF'
+# Orb test tuning: favor speed over durability in ephemeral sandboxes.
+fsync = off
+synchronous_commit = off
+full_page_writes = off
+checkpoint_timeout = 30min
+max_wal_size = 2GB
+EOF
+)
+
+  local conf_changed=0
+  if [ ! -f "$conf_file" ] || [ "$(cat "$conf_file")" != "$desired_conf" ]; then
+    printf '%s\n' "$desired_conf" | sudo tee "$conf_file" >/dev/null
+    conf_changed=1
+  fi
+
+  if pg_isready -q; then
+    if [ "$conf_changed" -eq 1 ]; then
+      sudo pg_ctlcluster "$pg_ver" "$pg_cluster" restart
+    fi
+  else
+    sudo pg_ctlcluster "$pg_ver" "$pg_cluster" start
+  fi
+
+  for _ in $(seq 1 20); do
+    if pg_isready -q; then
+      break
+    fi
+    sleep 0.25
+  done
+  pg_isready -q
+
+  sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER USER postgres WITH PASSWORD 'postgres';" >/dev/null
+}
+
+TOTAL_START=$SECONDS
+
+step "Ensuring system packages"
+ensure_apt_packages
+step_done
+
+ERLANG_VERSION="$(tool_version erlang)"
+ELIXIR_VERSION="$(tool_version elixir)"
+
+step "Ensuring Erlang/OTP ${ERLANG_VERSION}"
+install_erlang "$ERLANG_VERSION"
+step_done
+
+step "Ensuring Elixir ${ELIXIR_VERSION}"
+install_elixir "$ELIXIR_VERSION"
+link_beam_bins
+step_done
+
+step "Configuring PostgreSQL"
+configure_postgres
+step_done
+
+step "Ensuring Hex and Rebar3"
+mix local.hex --if-missing --force >/dev/null
+mix local.rebar --if-missing --force >/dev/null
+step_done
+
+step "Fetching and compiling test dependencies"
+MIX_ENV=test mix deps.get
+MIX_ENV=test mix compile
+step_done
+
+step "Ensuring UA Inspector databases"
+if [ -f _build/test/lib/ua_inspector/priv/bot.bots.yml ]; then
+  echo "    UA Inspector databases already present"
+else
+  MIX_ENV=test mix ua_inspector.download --force
+fi
+step_done
+
+step "Preparing test database"
+MIX_ENV=test mix test.setup
+sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CHECKPOINT;" >/dev/null
+step_done
+
+echo "Orb setup complete in $((SECONDS - TOTAL_START))s"

@@ -95,6 +95,74 @@ defmodule GoodAnalytics.Core.AnalyticsTimeseriesTest do
     end
   end
 
+  describe "timeseries/3 — :events and event_name filters" do
+    test "charts one custom event over time for :events and :visitors, isolating workspace and name" do
+      base = t0()
+      alice = create_visitor!()
+      alice_alias = create_visitor!(%{merged_into_id: alice.id, status: "merged"})
+      bob = create_visitor!()
+
+      # Bucket 0: 3 occurrences of "trial_started" across 2 canonical visitors
+      seed_event!(alice, "custom", DateTime.add(base, 10, :minute), %{event_name: "trial_started"})
+
+      seed_event!(alice_alias, "custom", DateTime.add(base, 20, :minute), %{
+        event_name: "trial_started"
+      })
+
+      seed_event!(bob, "custom", DateTime.add(base, 30, :minute), %{event_name: "trial_started"})
+
+      # Bucket 0 noise that must NOT be counted:
+      # 1. Another custom event name
+      seed_event!(bob, "custom", DateTime.add(base, 35, :minute), %{event_name: "other_event"})
+      # 2. A non-custom event with the same event_name
+      seed_event!(bob, "lead", DateTime.add(base, 40, :minute), %{event_name: "trial_started"})
+      # 3. Same custom event name in another workspace
+      other_ws = Ecto.UUID.generate()
+      other_v = create_visitor!(%{workspace_id: other_ws})
+
+      seed_event!(other_v, "custom", DateTime.add(base, 45, :minute), %{
+        workspace_id: other_ws,
+        event_name: "trial_started"
+      })
+
+      # Bucket 1: intentionally empty -> zero-filled
+
+      filters = [event_type: "custom", event_name: "trial_started"]
+
+      event_buckets = Analytics.timeseries(@ws, :events, Keyword.put(opts(), :filters, filters))
+      assert Enum.map(event_buckets, & &1.value) == [3, 0]
+
+      visitor_buckets =
+        Analytics.timeseries(@ws, :visitors, Keyword.put(opts(), :filters, filters))
+
+      assert Enum.map(visitor_buckets, & &1.value) == [2, 0]
+    end
+
+    test "supports :eq, :neq, :in, :not_in, and literal-escaped :ilike on event_name" do
+      base = t0()
+      v = create_visitor!()
+
+      seed_event!(v, "custom", DateTime.add(base, 10, :minute), %{event_name: "50%off_click"})
+      seed_event!(v, "custom", DateTime.add(base, 20, :minute), %{event_name: "50_summer_click"})
+      seed_event!(v, "custom", DateTime.add(base, 30, :minute), %{event_name: "upgrade_clicked"})
+
+      bucket0 = fn filter ->
+        opts()
+        |> Keyword.put(:filters, [{:event_type, :eq, "custom"}, filter])
+        |> then(&Analytics.timeseries(@ws, :events, &1))
+        |> hd()
+        |> Map.fetch!(:value)
+      end
+
+      assert bucket0.({:event_name, :eq, "upgrade_clicked"}) == 1
+      assert bucket0.({:event_name, :neq, "upgrade_clicked"}) == 2
+      assert bucket0.({:event_name, :in, ["50%off_click", "upgrade_clicked"]}) == 2
+      assert bucket0.({:event_name, :not_in, ["50%off_click", "upgrade_clicked"]}) == 1
+      # With % escaped, only "50%off_click" matches, not "50_summer_click"
+      assert bucket0.({:event_name, :ilike, "50%off"}) == 1
+    end
+  end
+
   describe "timeseries/3 — filters" do
     test "an :eq filter narrows the series to matching events" do
       base = t0()

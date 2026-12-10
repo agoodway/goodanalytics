@@ -57,7 +57,8 @@ defmodule GoodAnalytics.Api.AnalyticsController do
           :query,
           %OpenApiSpex.Schema{
             type: :string,
-            enum: ~w(device_type browser os source_platform source_medium source_campaign country)
+            enum:
+              ~w(device_type browser os source_platform source_medium source_campaign country event_type event_name)
           },
           "Dimension to group by",
           required: true
@@ -126,7 +127,7 @@ defmodule GoodAnalytics.Api.AnalyticsController do
           :query,
           %OpenApiSpex.Schema{
             type: :string,
-            enum: ~w(visitors pageviews revenue sessions engaged)
+            enum: ~w(visitors pageviews events revenue sessions engaged)
           },
           "Metric to bucket",
           required: true

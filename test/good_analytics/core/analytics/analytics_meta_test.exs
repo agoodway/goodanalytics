@@ -19,7 +19,8 @@ defmodule GoodAnalytics.Core.AnalyticsMetaTest do
                :os,
                :country,
                :city,
-               :short_link
+               :short_link,
+               :event_name
              ]
     end
   end
@@ -29,6 +30,7 @@ defmodule GoodAnalytics.Core.AnalyticsMetaTest do
       assert Analytics.event_filter_fields() == [
                :inserted_at,
                :event_type,
+               :event_name,
                :source_platform,
                :source_medium,
                :source_campaign,

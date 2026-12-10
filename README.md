@@ -793,6 +793,42 @@ GoodAnalytics.visitor_timeline(visitor_id)
 GoodAnalytics.visitor_attribution(visitor_id)
 ```
 
+### Analytics & Breakdowns
+
+`GoodAnalytics.Core.Audience` and `GoodAnalytics.Core.Analytics` expose workspace-scoped aggregate queries over a `%{start_at: DateTime.t(), end_at: DateTime.t()}` window:
+
+```elixir
+window = %{start_at: from, end_at: to}
+
+# Top custom events with event counts and distinct canonical users
+GoodAnalytics.Core.Audience.breakdown(workspace_id, :event_name,
+  window: window,
+  metrics: [:events, :users],
+  filters: [event_type: "custom"],
+  limit: 20
+)
+# => [%{value: "signup_completed", events: 42, users: 31}, ...]
+
+# Event counts over time for one custom event (zero-filled, timezone-aligned)
+GoodAnalytics.Core.Analytics.timeseries(workspace_id, :events,
+  window: window,
+  timezone: "America/New_York",
+  filters: [event_type: "custom", event_name: "signup_completed"]
+)
+
+# Distinct canonical visitors over time for the same event
+GoodAnalytics.Core.Analytics.timeseries(workspace_id, :visitors,
+  window: window,
+  timezone: "America/New_York",
+  filters: [{:event_type, :eq, "custom"}, {:event_name, :eq, "signup_completed"}]
+)
+```
+
+- **`GoodAnalytics.Core.Audience.dimensions/0`:** `:device_type`, `:browser`, `:os`, `:source_platform`, `:source_medium`, `:source_campaign`, `:country`, `:event_type`, `:event_name`. Null or blank values bucket as `"(not set)"` (`GoodAnalytics.SQL.not_set/0`). `:country`, `:event_type`, and `:event_name` have no session column and reject session metrics (`:sessions`, `:bounce_rate`, `:avg_duration`, `:engaged_rate`).
+- **`GoodAnalytics.Core.Analytics.timeseries/3` metrics:** `:visitors`, `:pageviews`, `:events`, `:revenue`, `:sessions`, `:engaged`.
+- **`GoodAnalytics.Core.Analytics.event_filter_fields/0`:** `:inserted_at`, `:event_type`, `:event_name`, `:source_platform`, `:source_medium`, `:source_campaign`, `:url`, `:click_id`, `:link_id`. Supported filter tuples are `{field, value}` (implicit `:eq`) and `{field, operator, value}` with `:eq`, `:neq`, `:in`, `:not_in`, and `:ilike`, applied by `timeseries/3`, `kpis/2`, and `conversion_breakdown/3`.
+- **`GoodAnalytics.Core.Events.list_events/2` & `count_events/2`:** accept `event_name: {:in, names}` and `event_name: {:not_in, names}` alongside `:event_type` and the other multi-select filters.
+
 ### Event Hooks
 
 Register callbacks that fire on specific event types:

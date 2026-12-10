@@ -20,6 +20,7 @@ defmodule GoodAnalytics.Core.Events do
   ## Options
 
     * `:event_type` — `{:in, list}` or `{:not_in, list}` for multi-select filtering
+    * `:event_name` — `{:in, list}` or `{:not_in, list}` for multi-select filtering
     * `:source_platform` — `{:in, list}` or `{:not_in, list}` for multi-select filtering
     * `:source_campaign` — `{:in, list}` or `{:not_in, list}` for multi-select filtering
     * `:url` — `{:in, list}` or `{:not_in, list}` for multi-select filtering
@@ -140,6 +141,7 @@ defmodule GoodAnalytics.Core.Events do
       order_by: [desc: e.inserted_at]
     )
     |> maybe_filter_event_type(opts[:event_type])
+    |> maybe_filter_event_name(opts[:event_name])
     |> maybe_filter_source_platform(opts[:source_platform])
     |> maybe_filter_source_campaign(opts[:source_campaign])
     |> maybe_filter_url(opts[:url])
@@ -166,6 +168,14 @@ defmodule GoodAnalytics.Core.Events do
     do: where(query, [e], e.event_type not in ^types)
 
   defp maybe_filter_event_type(query, _), do: query
+
+  defp maybe_filter_event_name(query, {:in, names}) when is_list(names),
+    do: where(query, [e], e.event_name in ^names)
+
+  defp maybe_filter_event_name(query, {:not_in, names}) when is_list(names),
+    do: where(query, [e], e.event_name not in ^names)
+
+  defp maybe_filter_event_name(query, _), do: query
 
   defp maybe_filter_source_platform(query, {:in, platforms}) when is_list(platforms),
     do: where(query, [e], e.source_platform in ^platforms)

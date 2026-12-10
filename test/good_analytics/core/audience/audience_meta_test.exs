@@ -12,7 +12,9 @@ defmodule GoodAnalytics.Core.AudienceMetaTest do
                :source_platform,
                :source_medium,
                :source_campaign,
-               :country
+               :country,
+               :event_type,
+               :event_name
              ]
     end
   end

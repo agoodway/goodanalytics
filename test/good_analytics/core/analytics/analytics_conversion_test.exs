@@ -71,6 +71,12 @@ defmodule GoodAnalytics.Core.AnalyticsConversionTest do
         Analytics.conversion_breakdown(@ws, :nonsense, window: window())
       end
     end
+
+    test "raises ArgumentError naming supported dimensions for :event_name" do
+      assert_raise ArgumentError, ~r/conversion_breakdown\/3 supports/, fn ->
+        Analytics.conversion_breakdown(@ws, :event_name, window: window())
+      end
+    end
   end
 
   describe "conversion_breakdown/3 — filters" do
@@ -251,6 +257,32 @@ defmodule GoodAnalytics.Core.AnalyticsConversionTest do
         )
 
       assert fetch(rows, "desktop").sales == 1
+      assert fetch(rows, "mobile") == nil
+    end
+
+    test "an event_name filter narrows conversion_breakdown to matching sales" do
+      buyer = create_visitor!()
+
+      seed_event!(buyer, "sale", %{
+        device_type: "desktop",
+        event_name: "annual_upgrade",
+        amount_cents: 9900
+      })
+
+      seed_event!(buyer, "sale", %{
+        device_type: "mobile",
+        event_name: "monthly_plan",
+        amount_cents: 1500
+      })
+
+      rows =
+        Analytics.conversion_breakdown(@ws, :device_type,
+          window: window(),
+          filters: [{:event_name, :eq, "annual_upgrade"}]
+        )
+
+      assert fetch(rows, "desktop").sales == 1
+      assert fetch(rows, "desktop").revenue_cents == 9900
       assert fetch(rows, "mobile") == nil
     end
   end

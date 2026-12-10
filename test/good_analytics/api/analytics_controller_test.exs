@@ -189,6 +189,38 @@ defmodule GoodAnalytics.Api.AnalyticsControllerTest do
       assert rows["Chrome"]["events"] == 1
       assert rows["Safari"] == nil
     end
+
+    test "buckets custom events by event_name with filter=event_type:custom" do
+      v1 = create_visitor!()
+      v2 = create_visitor!()
+      seed_event!(v1, "custom", %{event_name: "signup_completed"})
+      seed_event!(v2, "custom", %{event_name: "signup_completed"})
+      seed_event!(v1, "pageview", %{event_name: "Page View"})
+
+      conn =
+        api_conn(
+          :get,
+          "/analytics/breakdown?dimension=event_name&#{window_params()}&metrics=events,users&filter=event_type:custom"
+        )
+
+      assert conn.status == 200
+      body = json_body(conn)
+      assert body["dimension"] == "event_name"
+      rows = Map.new(body["rows"], &{&1["value"], &1})
+      assert rows["signup_completed"]["events"] == 2
+      assert rows["signup_completed"]["users"] == 2
+      assert rows["Page View"] == nil
+    end
+
+    test "422 when event_name is combined with a session metric" do
+      conn =
+        api_conn(
+          :get,
+          "/analytics/breakdown?dimension=event_name&#{window_params()}&metrics=sessions"
+        )
+
+      assert conn.status == 422
+    end
   end
 
   describe "GET /analytics/timeseries" do
@@ -213,6 +245,28 @@ defmodule GoodAnalytics.Api.AnalyticsControllerTest do
       assert Enum.at(points, 0)["value"] == 2
       assert Enum.at(points, 1)["value"] == 0
       assert Enum.at(points, 0)["bucket_start"]
+    end
+
+    test "buckets all events per hour when metric=events" do
+      base = hour_window().start_at
+      v = create_visitor!()
+      seed_event!(v, "pageview", %{path: "/a", inserted_at: DateTime.add(base, 10, :minute)})
+
+      seed_event!(v, "custom", %{
+        event_name: "signup_completed",
+        inserted_at: DateTime.add(base, 20, :minute)
+      })
+
+      conn =
+        api_conn(
+          :get,
+          "/analytics/timeseries?metric=events&#{hour_window_params()}&interval=1h"
+        )
+
+      assert conn.status == 200
+      body = json_body(conn)
+      assert body["metric"] == "events"
+      assert Enum.map(body["points"], & &1["value"]) == [2, 0]
     end
 
     test "echoes the resolved interval label when none is requested" do
