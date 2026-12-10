@@ -9,9 +9,12 @@ defmodule GoodAnalytics.Core.Audience do
   ## Grain (why some metrics are non-additive)
 
     * **Event-grain dimensions** (`:device_type`, `:browser`, `:os`,
-      `:source_platform`, `:source_medium`, `:source_campaign`) group events by
-      the *event's own* column — a device is the context of an interaction, not
-      an attribute of the identity.
+      `:source_platform`, `:source_medium`, `:source_campaign`, `:event_type`,
+      `:event_name`) group events by the *event's own* column — a device is the
+      context of an interaction, not an attribute of the identity. `:event_type`
+      and `:event_name` have no session column (like `:country`), so they
+      support event/person metrics (`:events`, `:pageviews`, `:users`) and
+      reject session metrics.
     * **Person-grain `:users`** counts `DISTINCT coalesce(merged_into_id, id)`,
       so one cross-device person is counted in **every** device/browser/os
       bucket they were active in. "mobile users + desktop users" can therefore
@@ -43,6 +46,14 @@ defmodule GoodAnalytics.Core.Audience do
         filters: [device_type: "mobile"],
         limit: 10
       )
+
+      # Top custom events with event counts and distinct canonical users
+      GoodAnalytics.Core.Audience.breakdown(workspace_id, :event_name,
+        window: %{start_at: from, end_at: to},
+        metrics: [:events, :users],
+        filters: [event_type: "custom"],
+        limit: 20
+      )
   """
 
   import Ecto.Query
@@ -68,7 +79,9 @@ defmodule GoodAnalytics.Core.Audience do
      %{value_kind: :event_column, column: :source_medium, session_column: :source_medium}},
     {:source_campaign,
      %{value_kind: :event_column, column: :source_campaign, session_column: :source_campaign}},
-    {:country, %{value_kind: :visitor_geo, geo_key: "country_code", session_column: nil}}
+    {:country, %{value_kind: :visitor_geo, geo_key: "country_code", session_column: nil}},
+    {:event_type, %{value_kind: :event_column, column: :event_type, session_column: nil}},
+    {:event_name, %{value_kind: :event_column, column: :event_name, session_column: nil}}
   ]
 
   @metrics [:events, :pageviews, :users, :sessions, :bounce_rate, :avg_duration, :engaged_rate]
@@ -282,14 +295,10 @@ defmodule GoodAnalytics.Core.Audience do
     where(query, [visitor: v], fragment("? ->> ? = ?", v.geo, ^key, ^value))
   end
 
-  defp group_by_dimension(query, %{value_kind: :event_column, column: col}) do
-    group_by(query, [event: e], field(e, ^col))
-  end
-
-  defp group_by_dimension(query, %{value_kind: :visitor_geo}) do
+  defp group_by_dimension(query, _dim) do
     # Group by the named `:value` select alias so Postgres sees the identical
     # expression in both GROUP BY and SELECT, avoiding parameter-slot mismatch
-    # with the JSONB extraction fragment.
+    # and collapsing NULL/empty values into a single `(not set)` bucket.
     group_by(query, selected_as(:value))
   end
 
@@ -308,7 +317,13 @@ defmodule GoodAnalytics.Core.Audience do
 
   defp dimension_value_select(%{value_kind: :event_column, column: col}),
     do:
-      dynamic([event: e], selected_as(type(coalesce(field(e, ^col), ^@not_set), :string), :value))
+      dynamic(
+        [event: e],
+        selected_as(
+          type(coalesce(fragment("nullif(?, '')", field(e, ^col)), ^@not_set), :string),
+          :value
+        )
+      )
 
   defp dimension_value_select(%{value_kind: :visitor_geo, geo_key: key}),
     do:

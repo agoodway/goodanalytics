@@ -196,6 +196,116 @@ defmodule GoodAnalytics.Core.AudienceTest do
     end
   end
 
+  describe "breakdown/3 — :event_name (custom events)" do
+    test "groups custom events by event_name with event counts and canonical distinct users" do
+      # Two separate visitors + a merged alias for the first visitor
+      alice = create_visitor!()
+      alice_alias = create_visitor!(%{merged_into_id: alice.id, status: "merged"})
+      bob = create_visitor!()
+
+      # signup_completed: 3 events across 2 canonical users (alice + alice_alias collapse to 1)
+      seed_event!(alice, "custom", %{event_name: "signup_completed"})
+      seed_event!(alice_alias, "custom", %{event_name: "signup_completed"})
+      seed_event!(bob, "custom", %{event_name: "signup_completed"})
+
+      # upgrade_clicked: 1 event, 1 user
+      seed_event!(alice, "custom", %{event_name: "upgrade_clicked"})
+
+      # Non-custom events with event_name must be excluded by filters: [event_type: "custom"]
+      seed_event!(alice, "lead", %{event_name: "signup_completed"})
+      seed_event!(bob, "pageview", %{event_name: "Page View"})
+      seed_event!(bob, "api_request", %{event_name: "GET /api/v1/items"})
+
+      # Events in another workspace with the same event_name must not leak in
+      other_ws = Ecto.UUID.generate()
+      other_visitor = create_visitor!(%{workspace_id: other_ws})
+
+      seed_event!(other_visitor, "custom", %{
+        workspace_id: other_ws,
+        event_name: "signup_completed"
+      })
+
+      # Events outside the window (before start_at and exactly at end_at) must not leak in
+      w = window()
+
+      %Event{id: Uniq.UUID.uuid7(), inserted_at: DateTime.add(w.start_at, -1, :microsecond)}
+      |> Event.changeset(%{
+        workspace_id: @ws,
+        visitor_id: bob.id,
+        event_type: "custom",
+        event_name: "signup_completed"
+      })
+      |> GoodAnalytics.TestRepo.insert!(prefix: "good_analytics")
+
+      %Event{id: Uniq.UUID.uuid7(), inserted_at: w.end_at}
+      |> Event.changeset(%{
+        workspace_id: @ws,
+        visitor_id: bob.id,
+        event_type: "custom",
+        event_name: "signup_completed"
+      })
+      |> GoodAnalytics.TestRepo.insert!(prefix: "good_analytics")
+
+      rows =
+        Audience.breakdown(@ws, :event_name,
+          window: w,
+          metrics: [:events, :users],
+          filters: [event_type: "custom"],
+          limit: 10
+        )
+
+      assert Enum.map(rows, & &1.value) == ["signup_completed", "upgrade_clicked"]
+      assert fetch(rows, "signup_completed") == %{value: "signup_completed", events: 3, users: 2}
+      assert fetch(rows, "upgrade_clicked") == %{value: "upgrade_clicked", events: 1, users: 1}
+    end
+
+    test "collapses nil and blank event_name into a single (not set) bucket" do
+      v1 = create_visitor!()
+      v2 = create_visitor!()
+
+      seed_event!(v1, "custom", %{event_name: nil})
+      seed_event!(v2, "custom", %{event_name: ""})
+      seed_event!(v1, "custom", %{event_name: "checkout_started"})
+
+      rows =
+        Audience.breakdown(@ws, :event_name,
+          window: window(),
+          metrics: [:events, :users],
+          filters: [event_type: "custom"]
+        )
+
+      not_set_rows = Enum.filter(rows, &(&1.value == "(not set)"))
+      assert [%{value: "(not set)", events: 2, users: 2}] = not_set_rows
+      assert fetch(rows, "checkout_started") == %{value: "checkout_started", events: 1, users: 1}
+    end
+
+    test "rejects session metrics for :event_name and :event_type dimensions and filters" do
+      assert_raise ArgumentError, fn ->
+        Audience.breakdown(@ws, :event_name, window: window(), metrics: [:sessions])
+      end
+
+      assert_raise ArgumentError, fn ->
+        Audience.breakdown(@ws, :event_type, window: window(), metrics: [:sessions])
+      end
+
+      assert_raise ArgumentError, fn ->
+        Audience.breakdown(@ws, :device_type,
+          window: window(),
+          metrics: [:sessions],
+          filters: [event_name: "signup_completed"]
+        )
+      end
+
+      assert_raise ArgumentError, fn ->
+        Audience.breakdown(@ws, :device_type,
+          window: window(),
+          metrics: [:sessions],
+          filters: [event_type: "custom"]
+        )
+      end
+    end
+  end
+
   describe "breakdown/3 — filters, order, limit" do
     test "filters drill down to a single dimension value" do
       d = create_visitor!()

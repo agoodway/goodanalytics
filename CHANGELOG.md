@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it reaches `1.0.0`. Until then, breaking changes may land in any release.
 
+## [Unreleased]
+
+### Added
+
+- **Custom-event breakdown and filtering on the aggregate read surface:**
+  - `GoodAnalytics.Core.Audience` adds `:event_type` and `:event_name` to
+    `dimensions/0` (event-grain, no session column; null and blank values bucket
+    as `"(not set)"`), so callers can fetch top custom events with `:events` and
+    distinct canonical `:users` via
+    `Audience.breakdown(workspace_id, :event_name, window: w, metrics: [:events, :users], filters: [event_type: "custom"])`.
+  - `GoodAnalytics.Core.Analytics` adds `:event_name` to
+    `breakdown_dimensions/0` and `event_filter_fields/0` (supporting `:eq`,
+    `:neq`, `:in`, `:not_in`, `:ilike`, and bare `{:event_name, value}` across
+    `timeseries/3`, `kpis/2`, and `conversion_breakdown/3`), and adds the
+    `:events` metric to `timeseries/3` so callers can chart event counts (or
+    distinct `:visitors`) for a single custom event over time.
+  - `GoodAnalytics.Core.Events.list_events/2` and `count_events/2` accept
+    `event_name: {:in, list}` and `event_name: {:not_in, list}`.
+  - The REST API (`GET /analytics/breakdown` and `GET /analytics/timeseries`)
+    exposes the new `event_type`/`event_name` breakdown dimensions and `events`
+    timeseries metric in its OpenAPI spec and validation.
+
 ## [0.3.1] - 2026-11-18
 
 ### Changed

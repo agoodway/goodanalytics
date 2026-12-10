@@ -57,6 +57,37 @@ defmodule GoodAnalytics.Core.EventsFilteredTest do
       assert length(results) == 2
     end
 
+    test "filters by event_name {:in, names} and {:not_in, names} with workspace isolation" do
+      visitor = create_visitor!()
+      c1 = record_event!(visitor, "custom", %{event_name: "trial_started"})
+      c2 = record_event!(visitor, "custom", %{event_name: "upgrade_clicked"})
+
+      other_ws = Ecto.UUID.generate()
+      other_v = create_visitor!(%{workspace_id: other_ws})
+      _other = record_event!(other_v, "custom", %{event_name: "trial_started"})
+
+      in_results =
+        Events.list_events(@workspace_id,
+          event_type: {:in, ["custom"]},
+          event_name: {:in, ["trial_started"]}
+        )
+
+      assert Enum.map(in_results, & &1.id) == [c1.id]
+
+      assert Events.count_events(@workspace_id,
+               event_type: {:in, ["custom"]},
+               event_name: {:in, ["trial_started"]}
+             ) == 1
+
+      not_in_results =
+        Events.list_events(@workspace_id,
+          event_type: {:in, ["custom"]},
+          event_name: {:not_in, ["trial_started"]}
+        )
+
+      assert Enum.map(not_in_results, & &1.id) == [c2.id]
+    end
+
     test "filters by source_platform {:in, platforms}", %{events: [pv, _sale, lead]} do
       results = Events.list_events(@workspace_id, source_platform: {:in, ["google"]})
       ids = Enum.map(results, & &1.id)

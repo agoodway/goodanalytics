@@ -152,5 +152,47 @@ defmodule GoodAnalytics.Core.AnalyticsKpisTest do
       assert kpis.pageviews == 3
       assert_in_delta kpis.identification_rate, 0.5, 0.0001
     end
+
+    test "filters event metrics by event_name with string operators and workspace isolation" do
+      v1 = create_visitor!(%{first_seen_at: ~U[2026-06-10 00:00:00.000000Z]})
+      v2 = create_visitor!(%{first_seen_at: ~U[2026-06-10 00:00:00.000000Z]})
+      v3 = create_visitor!(%{first_seen_at: ~U[2026-06-10 00:00:00.000000Z]})
+
+      record_event!(v1, "custom", %{event_name: "50%off_redeemed", inserted_at: event_time()})
+      record_event!(v2, "custom", %{event_name: "50_other_event", inserted_at: event_time()})
+      record_event!(v3, "custom", %{event_name: "trial_started", inserted_at: event_time()})
+
+      other_ws = Ecto.UUID.generate()
+
+      other_v =
+        create_visitor!(%{workspace_id: other_ws, first_seen_at: ~U[2026-06-10 00:00:00.000000Z]})
+
+      record_event!(other_v, "custom", %{event_name: "trial_started", inserted_at: event_time()})
+
+      eq =
+        Analytics.kpis(@ws,
+          window: window(),
+          filters: [{:event_type, :eq, "custom"}, {:event_name, :eq, "trial_started"}]
+        )
+
+      assert eq.visitors == 1
+      assert eq.new_visitors == 1
+
+      in_set =
+        Analytics.kpis(@ws,
+          window: window(),
+          filters: [{:event_name, :in, ["50%off_redeemed", "trial_started"]}]
+        )
+
+      assert in_set.visitors == 2
+
+      ilike =
+        Analytics.kpis(@ws,
+          window: window(),
+          filters: [{:event_name, :ilike, "50%off"}]
+        )
+
+      assert ilike.visitors == 1
+    end
   end
 end

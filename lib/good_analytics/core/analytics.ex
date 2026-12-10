@@ -54,11 +54,13 @@ defmodule GoodAnalytics.Core.Analytics do
     country
     city
     short_link
+    event_name
   )a
 
   @event_filter_fields ~w(
     inserted_at
     event_type
+    event_name
     source_platform
     source_medium
     source_campaign
@@ -112,15 +114,17 @@ defmodule GoodAnalytics.Core.Analytics do
   @doc """
   Returns zero-filled, timezone-aligned buckets for chart rendering.
 
-  Supported metrics are `:visitors`, `:pageviews`, `:revenue`, `:sessions`, and
-  `:engaged`. Options: `:window` (`%{start_at:, end_at:}`, required), `:timezone`
-  (string, default `"Etc/UTC"`), `:bucket_interval` (from `bucket_interval/1`,
-  default derived from the window), `:filters` (keyword of `{event_field, value}`
-  restricted to `event_filter_fields/0`).
+  Supported metrics are `:visitors`, `:pageviews`, `:events`, `:revenue`,
+  `:sessions`, and `:engaged`. Options: `:window` (`%{start_at:, end_at:}`,
+  required), `:timezone` (string, default `"Etc/UTC"`), `:bucket_interval`
+  (from `bucket_interval/1`, default derived from the window), `:filters`
+  (list of `{event_field, value}` or `{event_field, operator, value}` tuples
+  restricted to `event_filter_fields/0`, with operators `:eq`, `:neq`, `:in`,
+  `:not_in`, and `:ilike`).
   """
   @spec timeseries(
           Ecto.UUID.t(),
-          :visitors | :pageviews | :revenue | :sessions | :engaged,
+          :visitors | :pageviews | :events | :revenue | :sessions | :engaged,
           keyword()
         ) :: [map()]
   def timeseries(workspace_id, metric, opts) when is_binary(workspace_id) do
@@ -402,7 +406,7 @@ defmodule GoodAnalytics.Core.Analytics do
   end
 
   defp normalize_metric!(metric)
-       when metric in [:visitors, :pageviews, :revenue, :sessions, :engaged],
+       when metric in [:visitors, :pageviews, :events, :revenue, :sessions, :engaged],
        do: metric
 
   defp normalize_metric!(metric) do
@@ -456,14 +460,15 @@ defmodule GoodAnalytics.Core.Analytics do
   end
 
   defp timeseries_rows(workspace_id, metric, window, interval, timezone, filters)
-       when metric in [:pageviews, :revenue] do
-    {event_type, aggregate} =
+       when metric in [:events, :pageviews, :revenue] do
+    {event_type_filters, aggregate} =
       case metric do
-        :pageviews -> {"pageview", "count(e.id)"}
-        :revenue -> {"sale", "coalesce(sum(e.amount_cents), 0)"}
+        :events -> {[], "count(e.id)"}
+        :pageviews -> {[{:event_type, :eq, "pageview"}], "count(e.id)"}
+        :revenue -> {[{:event_type, :eq, "sale"}], "coalesce(sum(e.amount_cents), 0)"}
       end
 
-    {filter_sql, filter_params} = timeseries_filter_sql(filters, 7)
+    {filter_sql, filter_params} = timeseries_filter_sql(event_type_filters ++ filters, 6)
 
     sql = """
     WITH params AS (
@@ -473,7 +478,6 @@ defmodule GoodAnalytics.Core.Analytics do
         $3::timestamptz AS end_at,
         $4::text AS timezone,
         make_interval(secs => $5::int) AS bucket_interval,
-        $6::text AS event_type,
         '2000-01-03 00:00:00'::timestamp AS origin
     ),
     bounds AS (
@@ -492,8 +496,7 @@ defmodule GoodAnalytics.Core.Analytics do
         #{aggregate} AS value
       FROM params
       JOIN good_analytics.ga_events e ON e.workspace_id = params.workspace_id
-      WHERE e.event_type = params.event_type
-        AND e.inserted_at >= params.start_at
+      WHERE e.inserted_at >= params.start_at
         AND e.inserted_at < params.end_at
         #{filter_sql}
       GROUP BY 1
@@ -507,7 +510,7 @@ defmodule GoodAnalytics.Core.Analytics do
     ORDER BY buckets.local_start
     """
 
-    query_timeseries(sql, workspace_id, window, interval, timezone, [event_type | filter_params])
+    query_timeseries(sql, workspace_id, window, interval, timezone, filter_params)
   end
 
   # Session-grain series group ga_sessions by started_at; event-grain filters do not apply.
