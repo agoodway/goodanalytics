@@ -71,6 +71,7 @@ defmodule Mix.Tasks.GoodAnalytics.Setup do
 
       def up do
         GoodAnalytics.Migration.up()
+        flush()
         GoodAnalytics.PartitionManager.ensure_initial_partitions()
       end
 

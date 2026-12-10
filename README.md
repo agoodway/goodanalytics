@@ -351,6 +351,7 @@ defmodule MyApp.Repo.Migrations.SetupGoodAnalytics do
 
   def up do
     GoodAnalytics.Migration.up()
+    flush()
     GoodAnalytics.PartitionManager.ensure_initial_partitions()
   end
 
