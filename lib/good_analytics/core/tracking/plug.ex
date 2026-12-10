@@ -6,11 +6,18 @@ defmodule GoodAnalytics.Core.Tracking.Plug do
   - Classifies the traffic source
   - Manages ga_id and anonymous cookies
   - Assigns tracking signals to conn for downstream use
-  - Sets referrer-policy header
+  - Sets the `referrer-policy` response header (configurable)
 
   ## Usage
 
       plug GoodAnalytics.Core.Tracking.Plug
+
+  ## Options
+
+    * `:referrer_policy` - Value for the `referrer-policy` response header.
+      Defaults to `"no-referrer-when-downgrade"`. Pass `false` or `nil` to
+      disable setting the header (preserving any policy set by the host app),
+      or pass a custom non-empty policy string.
 
   """
 
@@ -22,20 +29,26 @@ defmodule GoodAnalytics.Core.Tracking.Plug do
   @ga_cookie "_ga_good"
   @anon_cookie "_ga_anon"
   @cookie_max_age 90 * 86_400
+  @default_referrer_policy "no-referrer-when-downgrade"
 
   @impl true
-  def init(opts), do: opts
+  def init(opts) do
+    validate_referrer_policy!(Keyword.get(opts, :referrer_policy, @default_referrer_policy))
+    opts
+  end
 
   @impl true
-  def call(conn, _opts) do
+  def call(conn, opts) do
     if trackable_request?(conn) do
+      referrer_policy = Keyword.get(opts, :referrer_policy, @default_referrer_policy)
+
       conn
       |> Plug.Conn.fetch_cookies()
       |> Plug.Conn.fetch_query_params()
       |> classify_source()
       |> manage_cookies()
       |> manage_referral_cookie()
-      |> set_referrer_policy()
+      |> set_referrer_policy(referrer_policy)
       |> assign_signals()
     else
       conn
@@ -98,8 +111,19 @@ defmodule GoodAnalytics.Core.Tracking.Plug do
     end
   end
 
-  defp set_referrer_policy(conn) do
-    Plug.Conn.put_resp_header(conn, "referrer-policy", "no-referrer-when-downgrade")
+  defp set_referrer_policy(conn, policy) when policy in [false, nil], do: conn
+
+  defp set_referrer_policy(conn, policy) when is_binary(policy) do
+    Plug.Conn.put_resp_header(conn, "referrer-policy", policy)
+  end
+
+  defp validate_referrer_policy!(policy) when policy in [false, nil], do: :ok
+  defp validate_referrer_policy!(policy) when is_binary(policy) and policy != "", do: :ok
+
+  defp validate_referrer_policy!(other) do
+    raise ArgumentError,
+          "invalid :referrer_policy option for #{inspect(__MODULE__)}: " <>
+            "expected a non-empty string, false, or nil, got: #{inspect(other)}"
   end
 
   defp assign_signals(conn) do

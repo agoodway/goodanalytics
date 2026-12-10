@@ -30,6 +30,61 @@ defmodule GoodAnalytics.Core.Tracking.PlugTest do
              ]
     end
 
+    test "skips referrer-policy header when referrer_policy: false" do
+      conn =
+        conn(:get, "/pricing")
+        |> Plug.Conn.fetch_cookies()
+        |> Plug.Conn.fetch_query_params()
+
+      result = TrackingPlug.call(conn, TrackingPlug.init(referrer_policy: false))
+
+      assert Plug.Conn.get_resp_header(result, "referrer-policy") == []
+      assert Map.has_key?(result.assigns, :ga_signals)
+      assert Map.has_key?(result.assigns, :ga_source)
+      assert is_binary(result.assigns[:ga_anon_id])
+    end
+
+    test "preserves host referrer-policy header when referrer_policy: false" do
+      conn =
+        conn(:get, "/pricing")
+        |> Plug.Conn.put_resp_header("referrer-policy", "same-origin")
+        |> Plug.Conn.fetch_cookies()
+        |> Plug.Conn.fetch_query_params()
+
+      result = TrackingPlug.call(conn, TrackingPlug.init(referrer_policy: false))
+
+      assert Plug.Conn.get_resp_header(result, "referrer-policy") == ["same-origin"]
+    end
+
+    test "skips referrer-policy header when referrer_policy: nil" do
+      conn =
+        conn(:get, "/pricing")
+        |> Plug.Conn.put_resp_header("referrer-policy", "strict-origin")
+        |> Plug.Conn.fetch_cookies()
+        |> Plug.Conn.fetch_query_params()
+
+      result = TrackingPlug.call(conn, TrackingPlug.init(referrer_policy: nil))
+
+      assert Plug.Conn.get_resp_header(result, "referrer-policy") == ["strict-origin"]
+    end
+
+    test "sets custom referrer-policy header when a policy string is provided" do
+      conn =
+        conn(:get, "/pricing")
+        |> Plug.Conn.fetch_cookies()
+        |> Plug.Conn.fetch_query_params()
+
+      result =
+        TrackingPlug.call(
+          conn,
+          TrackingPlug.init(referrer_policy: "strict-origin-when-cross-origin")
+        )
+
+      assert Plug.Conn.get_resp_header(result, "referrer-policy") == [
+               "strict-origin-when-cross-origin"
+             ]
+    end
+
     test "assigns ga_signals on trackable requests" do
       conn =
         conn(:get, "/pricing")
@@ -89,6 +144,20 @@ defmodule GoodAnalytics.Core.Tracking.PlugTest do
   describe "init/1" do
     test "passes through opts" do
       assert TrackingPlug.init(foo: :bar) == [foo: :bar]
+    end
+
+    test "accepts false, nil, and non-empty strings for :referrer_policy" do
+      assert TrackingPlug.init(referrer_policy: false) == [referrer_policy: false]
+      assert TrackingPlug.init(referrer_policy: nil) == [referrer_policy: nil]
+      assert TrackingPlug.init(referrer_policy: "same-origin") == [referrer_policy: "same-origin"]
+    end
+
+    test "raises on invalid :referrer_policy values" do
+      for invalid <- ["", true, :strict, 123] do
+        assert_raise ArgumentError, ~r/invalid :referrer_policy/, fn ->
+          TrackingPlug.init(referrer_policy: invalid)
+        end
+      end
     end
   end
 end
