@@ -8,6 +8,11 @@ once it reaches `1.0.0`. Until then, breaking changes may land in any release.
 
 ## [Unreleased]
 
+Database schema version 16. Existing hosts should add a migration wrapper
+calling `GoodAnalytics.Migration.up(version: 16)` (`down(version: 15)`) to
+narrow `idx_ga_visitors_person_external_id` to non-merged visitors and repair
+any pre-V16 merged chains whose survivors are missing person identity.
+
 ### Added
 
 - **Custom-event breakdown and filtering on the aggregate read surface:**
@@ -27,6 +32,20 @@ once it reaches `1.0.0`. Until then, breaking changes may land in any release.
   - The REST API (`GET /analytics/breakdown` and `GET /analytics/timeseries`)
     exposes the new `event_type`/`event_name` breakdown dimensions and `events`
     timeseries metric in its OpenAPI spec and validation.
+
+### Fixed
+
+- Visitor merges now carry `person_external_id`, `person_email`, `person_phone`,
+  `person_name`, `person_metadata`, earliest `identified_at`, and non-downgrading
+  `status` from merged duplicates onto the surviving visitor, and mark duplicates
+  as merged with `person_external_id: nil` before updating the survivor. This
+  fixes `workspace_id has already been taken` errors on
+  `idx_ga_visitors_person_external_id` when an older anonymous visitor absorbs a
+  newer identified visitor and is later identified.
+- `GoodAnalytics.Migrations.V16` replaces `idx_ga_visitors_person_external_id`
+  with a partial unique index excluding `status = 'merged'`, recovers missing
+  person identity onto survivors from existing merge chains, and clears
+  `person_external_id` on merged rows in valid families.
 
 ## [0.3.1] - 2026-11-18
 

@@ -438,6 +438,31 @@ def up, do: GoodAnalytics.Migration.up(version: 15)
 def down, do: GoodAnalytics.Migration.down(version: 14)
 ```
 
+#### Schema version 16: merged visitor identity repair and partial unique index
+
+Earlier versions dropped person fields (`person_external_id`, `person_email`,
+`person_phone`, `person_name`, `person_metadata`, `identified_at`, `status`)
+when merging a newer identified visitor into an older anonymous visitor, and
+left `person_external_id` on the merged row where
+`idx_ga_visitors_person_external_id` blocked later `identify/2` calls on the
+survivor.
+
+V16 narrows `idx_ga_visitors_person_external_id` to active visitors
+(`WHERE person_external_id IS NOT NULL AND status <> 'merged'`), recovers
+missing person fields from recorded same-workspace merge chains onto each
+survivor, and clears `person_external_id` on merged rows in valid families.
+It is idempotent, acquires an `ACCESS EXCLUSIVE` lock on `ga_visitors` for its
+transaction, and leaves cycles, dangling links, cross-workspace links, and
+GDPR-forgotten survivors untouched. Add a host migration wrapper:
+
+```elixir
+def up, do: GoodAnalytics.Migration.up(version: 16)
+def down, do: GoodAnalytics.Migration.down(version: 15)
+```
+
+For a custom analytics schema, pass the same `prefix:` used during installation
+and keep the migration's default transaction enabled.
+
 ### Fresh dev environments
 
 A common host-app alias chains your own migrations with the library setup:

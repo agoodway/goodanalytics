@@ -136,6 +136,19 @@ defmodule GoodAnalytics.SchemaVerificationTest do
       constraints = check_constraints("ga_visitors")
       assert "chk_visitor_status" in constraints
     end
+
+    test "idx_ga_visitors_person_external_id excludes merged visitors" do
+      %{rows: [[indexdef]]} =
+        GoodAnalytics.TestRepo.query!(
+          "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = 'ga_visitors' AND indexname = 'idx_ga_visitors_person_external_id'",
+          [@schema]
+        )
+
+      assert indexdef =~ "UNIQUE INDEX"
+      assert indexdef =~ "person_external_id IS NOT NULL"
+      assert indexdef =~ "status"
+      assert indexdef =~ "merged"
+    end
   end
 
   describe "ga_events" do
