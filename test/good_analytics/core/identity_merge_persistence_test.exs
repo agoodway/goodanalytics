@@ -139,6 +139,175 @@ defmodule GoodAnalytics.Core.IdentityMergePersistenceTest do
     assert Visitors.get_visitor(primary.id).anonymous_ids == []
   end
 
+  test "browse anonymously, sign up elsewhere, and log in on original browser without unique collision" do
+    workspace_id = Uniq.UUID.uuid7()
+    ext_id = "user-#{Uniq.UUID.uuid7()}"
+    email = "ada-#{Uniq.UUID.uuid7()}@example.test"
+    older = DateTime.add(DateTime.utc_now(), -120, :second)
+    newer = DateTime.add(older, 60, :second)
+
+    # 1. Anonymous browsing creates older visitor A.
+    anon_a =
+      visitor(workspace_id, %{
+        anonymous_ids: ["browser-cookie"],
+        ga_id: "ga-browser",
+        first_seen_at: older,
+        last_seen_at: older
+      })
+
+    # 2. Sign-up creates newer visitor B and identifies it with external_id + email.
+    signup_b =
+      visitor(workspace_id, %{
+        anonymous_ids: ["signup-cookie"],
+        first_seen_at: newer,
+        last_seen_at: newer
+      })
+
+    {:ok, signup_b} =
+      IdentityResolver.identify(signup_b, %{
+        person_external_id: ext_id,
+        person_email: email,
+        person_phone: "+15550100",
+        person_name: "Ada",
+        person_metadata: %{"plan" => "pro"}
+      })
+
+    # 3. Log in from the original browser: resolve merges newer B into older A.
+    assert {:ok, survivor} =
+             GoodAnalytics.resolve_visitor(
+               %{anonymous_id: "browser-cookie", person_external_id: ext_id},
+               workspace_id: workspace_id
+             )
+
+    assert survivor.id == anon_a.id
+    assert survivor.status == "identified"
+    assert survivor.person_external_id == ext_id
+    assert survivor.person_email == email
+    assert survivor.person_phone == "+15550100"
+    assert survivor.person_name == "Ada"
+    assert survivor.person_metadata == %{"plan" => "pro"}
+    assert survivor.identified_at == signup_b.identified_at
+
+    merged_b = Visitors.get_visitor(signup_b.id)
+    assert merged_b.status == "merged"
+    assert merged_b.merged_into_id == anon_a.id
+    assert merged_b.person_external_id == nil
+
+    assert Visitors.get_by_external_id(workspace_id, ext_id).id == anon_a.id
+
+    # 4. Subsequent identify/2 on the survivor succeeds without colliding on merged B.
+    assert {:ok, identified} =
+             GoodAnalytics.identify(survivor, %{
+               person_external_id: ext_id,
+               person_email: email,
+               person_name: "Ada Lovelace"
+             })
+
+    assert identified.id == anon_a.id
+    assert identified.person_external_id == ext_id
+    assert identified.person_name == "Ada Lovelace"
+    assert identified.identified_at == signup_b.identified_at
+  end
+
+  for key <- [:person_external_id, :person_email] do
+    @collision_key key
+    test "identify/2 succeeds when older anonymous visitor collides on #{key} with newer identified visitor" do
+      workspace_id = Uniq.UUID.uuid7()
+      ext_id = "ext-#{Uniq.UUID.uuid7()}"
+      email = "older-#{Uniq.UUID.uuid7()}@example.test"
+      older = DateTime.add(DateTime.utc_now(), -120, :second)
+      newer = DateTime.add(older, 60, :second)
+
+      anon_a =
+        visitor(workspace_id, %{
+          anonymous_ids: ["older-anon"],
+          first_seen_at: older,
+          last_seen_at: older
+        })
+
+      identified_b =
+        visitor(workspace_id, %{
+          anonymous_ids: ["newer-identified"],
+          first_seen_at: newer,
+          last_seen_at: newer
+        })
+
+      {:ok, identified_b} =
+        IdentityResolver.identify(identified_b, %{
+          person_external_id: ext_id,
+          person_email: email,
+          person_phone: "+15550123",
+          person_name: "Grace"
+        })
+
+      identify_attrs =
+        case @collision_key do
+          :person_external_id -> %{person_external_id: ext_id}
+          :person_email -> %{person_email: email}
+        end
+
+      assert {:ok, result} = IdentityResolver.identify(anon_a, identify_attrs)
+      assert result.id == anon_a.id
+      assert result.status == "identified"
+      assert result.person_external_id == ext_id
+      assert result.person_email == email
+      assert result.person_phone == "+15550123"
+      assert result.person_name == "Grace"
+      assert result.identified_at == identified_b.identified_at
+
+      merged_b = Visitors.get_visitor(identified_b.id)
+      assert merged_b.status == "merged"
+      assert merged_b.merged_into_id == anon_a.id
+      assert merged_b.person_external_id == nil
+    end
+  end
+
+  test "merge preserves survivor person fields, fills missing ones, merges metadata, and never downgrades status" do
+    workspace_id = Uniq.UUID.uuid7()
+    earlier = DateTime.add(DateTime.utc_now(), -300, :second)
+    later = DateTime.add(earlier, 120, :second)
+
+    primary =
+      visitor(workspace_id, %{
+        first_seen_at: earlier,
+        last_seen_at: later,
+        status: "customer",
+        person_external_id: "primary-ext",
+        person_email: "primary@example.test",
+        person_metadata: %{"tier" => "enterprise"},
+        identified_at: later
+      })
+
+    duplicate =
+      visitor(workspace_id, %{
+        first_seen_at: later,
+        last_seen_at: later,
+        status: "identified",
+        person_external_id: "dup-ext",
+        person_email: "dup@example.test",
+        person_phone: "+15550199",
+        person_name: "Grace Hopper",
+        person_metadata: %{"tier" => "starter", "source" => "referral"},
+        identified_at: earlier
+      })
+
+    assert {:ok, merged} = IdentityResolver.merge_visitors(primary, [duplicate], %{})
+    persisted = Visitors.get_visitor(primary.id)
+
+    assert persisted.status == "customer"
+    assert persisted.person_external_id == "primary-ext"
+    assert persisted.person_email == "primary@example.test"
+    assert persisted.person_phone == "+15550199"
+    assert persisted.person_name == "Grace Hopper"
+    assert persisted.person_metadata == %{"tier" => "enterprise", "source" => "referral"}
+    assert persisted.identified_at == earlier
+    assert merged.person_external_id == "primary-ext"
+
+    merged_dup = Visitors.get_visitor(duplicate.id)
+    assert merged_dup.status == "merged"
+    assert merged_dup.person_external_id == nil
+  end
+
   defp visitor(workspace_id, attrs) do
     now = DateTime.utc_now()
 

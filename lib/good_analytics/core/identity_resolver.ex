@@ -24,8 +24,20 @@ defmodule GoodAnalytics.Core.IdentityResolver do
   import Ecto.Query
 
   @max_attribution_path 50
-  @merged_fields ~w(geo first_partner_id first_referral_link_id first_referral_click_id
-                    last_partner_id last_referral_link_id last_referral_click_id)a
+  @merged_fields ~w(
+    geo
+    first_partner_id first_referral_link_id first_referral_click_id
+    last_partner_id last_referral_link_id last_referral_click_id
+    person_external_id person_email person_phone person_name person_metadata
+    identified_at status
+  )a
+  @status_rank %{
+    "anonymous" => 0,
+    "identified" => 1,
+    "lead" => 2,
+    "customer" => 3,
+    "churned" => 4
+  }
 
   @doc """
   Resolves signals to a visitor. Creates, updates, or merges as needed.
@@ -221,10 +233,12 @@ defmodule GoodAnalytics.Core.IdentityResolver do
   Merges duplicate visitors into the primary (oldest) visitor.
 
   Uses Ecto.Multi to atomically:
-  1. Consolidate identity signals into the primary
-  2. Apply new incoming signals
-  3. Reassign all events from duplicates to primary
-  4. Soft-delete duplicates (status = "merged")
+  1. Consolidate identity signals, person identity, and attribution into the primary
+  2. Soft-delete duplicates (`status = "merged"`) and clear their `person_external_id`
+     before updating the primary so the survivor can claim it without colliding on
+     `idx_ga_visitors_person_external_id`
+  3. Persist consolidated fields and apply new incoming signals on the primary
+  4. Reassign all events and sessions from duplicates to primary
   5. Fire :visitor_merged hook after commit
 
   Reloads and locks candidates before consolidation. Returns
@@ -251,11 +265,25 @@ defmodule GoodAnalytics.Core.IdentityResolver do
           Enum.reduce(duplicates, primary, fn dup, acc ->
             acc
             |> merge_identity_signals(dup)
+            |> merge_person_identity(dup)
             |> merge_partner_attribution(dup)
           end)
 
         {:ok, %{merged | geo: merged_geo}}
       end)
+      |> Ecto.Multi.update_all(
+        :mark_merged,
+        from(v in Visitor, where: v.id in ^duplicate_ids),
+        [
+          set: [
+            status: "merged",
+            merged_into_id: primary.id,
+            person_external_id: nil,
+            updated_at: DateTime.utc_now()
+          ]
+        ],
+        prefix: GoodAnalytics.schema_name()
+      )
       |> Ecto.Multi.run(:update_primary, fn _repo, changes ->
         %{merge_signals: merged, candidates: %{primary: primary}} = changes
         # The persisted primary must remain the changeset baseline. Building
@@ -274,18 +302,6 @@ defmodule GoodAnalytics.Core.IdentityResolver do
         :reassign_sessions,
         from(s in Session, where: s.visitor_id in ^duplicate_ids),
         [set: [visitor_id: primary.id, updated_at: DateTime.utc_now()]],
-        prefix: GoodAnalytics.schema_name()
-      )
-      |> Ecto.Multi.update_all(
-        :mark_merged,
-        from(v in Visitor, where: v.id in ^duplicate_ids),
-        [
-          set: [
-            status: "merged",
-            merged_into_id: primary.id,
-            updated_at: DateTime.utc_now()
-          ]
-        ],
         prefix: GoodAnalytics.schema_name()
       )
 
@@ -365,6 +381,30 @@ defmodule GoodAnalytics.Core.IdentityResolver do
         click_id_params: Map.merge(acc.click_id_params || %{}, dup.click_id_params || %{}),
         attribution_path: merge_attribution_paths(acc.attribution_path, dup.attribution_path)
     }
+  end
+
+  defp merge_person_identity(acc, dup) do
+    %{
+      acc
+      | person_external_id: acc.person_external_id || dup.person_external_id,
+        person_email: acc.person_email || dup.person_email,
+        person_phone: acc.person_phone || dup.person_phone,
+        person_name: acc.person_name || dup.person_name,
+        person_metadata: Map.merge(dup.person_metadata || %{}, acc.person_metadata || %{}),
+        identified_at: pick_earlier_timestamp(acc.identified_at, dup.identified_at),
+        status: pick_higher_status(acc.status, dup.status)
+    }
+  end
+
+  defp pick_earlier_timestamp(nil, b), do: b
+  defp pick_earlier_timestamp(a, nil), do: a
+
+  defp pick_earlier_timestamp(a, b) do
+    if DateTime.compare(a, b) == :gt, do: b, else: a
+  end
+
+  defp pick_higher_status(a, b) do
+    if Map.get(@status_rank, b, -1) > Map.get(@status_rank, a, -1), do: b, else: a
   end
 
   # Merges partner attribution: earliest first_seen_at wins for first-touch,
@@ -547,8 +587,8 @@ defmodule GoodAnalytics.Core.IdentityResolver do
         {k, v} when is_binary(k) -> {String.to_existing_atom(k), v}
         {k, v} -> {k, v}
       end)
-      |> Map.put_new(:status, "identified")
-      |> Map.put_new(:identified_at, now)
+      |> Map.put_new(:status, pick_higher_status(visitor.status, "identified"))
+      |> Map.put_new(:identified_at, visitor.identified_at || now)
 
     visitor
     |> Visitor.identify_changeset(identify_attrs)
